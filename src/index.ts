@@ -24,6 +24,7 @@ import { STYLE } from './style';
 
 export { useAssets } from './assets';
 export { ARRIVED, onDevice, openAI, persona, server, type Brain, type Turn, type Who } from './brains';
+export { extractFacts, mergeNotes, normalizeNote, type Memory, type MemoryTurn } from './memories';
 export { missing } from './photo/able';
 
 export type Character = keyof typeof PEOPLE;
@@ -372,12 +373,14 @@ export class Avatar {
   async converse({
     brain,
     greeting,
+    past: prior = [],
     state = () => {},
     heard = () => {},
     said = () => {},
   }: {
     brain: Brain;
     greeting?: string;
+    past?: Turn[];
     state?: (s: State) => void;
     heard?: (words: string) => void;
     said?: (words: string) => void;
@@ -401,7 +404,7 @@ export class Avatar {
     }
     void this.ctx?.close().catch(() => {});
     this.ctx = c;
-    const past: Turn[] = [];
+    const past: Turn[] = [...prior];
     let on = true,
       ear: Ear | undefined,
       thinking: AbortController | undefined,

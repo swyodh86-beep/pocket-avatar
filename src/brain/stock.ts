@@ -2,7 +2,7 @@
 // A download that is broken off goes on where it stopped. Nothing is loaded from anywhere else afterwards.
 import { hub } from '../assets';
 import LIST from './files.json';
-export type Kind = 'small' | 'big';
+export type Kind = 'small' | 'medium' | 'big' | 'plus';
 type Model = { name: string; rev: string; size: number; files: Record<string, [number, string[]]> };
 export const MODELS = LIST.models as unknown as Record<Kind, Model>;
 const PIECE = LIST.piece,

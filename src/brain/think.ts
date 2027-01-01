@@ -83,7 +83,7 @@ async function start(k: Kind) {
   await answer({ job: -1, system: 'Say hi.', past: [], said: 'Hi', most: 2 }); // the first run prepares the chip
   tell({ ready: true });
 }
-async function answer({ job, system, past, said, look, most = 90 }: Extract<AskBrain, { job: number }>) {
+async function answer({ job, system, past, said, look, most = 150 }: Extract<AskBrain, { job: number }>) {
   let picture: RawImage | undefined;
   if (look) {
     const c = new OffscreenCanvas(look.width, look.height),
@@ -102,8 +102,9 @@ async function answer({ job, system, past, said, look, most = 90 }: Extract<AskB
       { role: 'user', content: [...(picture ? [{ type: 'image' }] : []), text(said)] },
     ];
   const all = processor.apply_chat_template(chat, { add_generation_prompt: true, tokenize: false, enable_thinking: false }) as string;
+  const qwen = /^qwen/i.test(model?.config?.model_type ?? '');
   const input = picture
-    ? await processor(picture, all, { add_special_tokens: false })
+    ? await (qwen ? processor(all, picture) : processor(picture, all, { add_special_tokens: false }))
     : processor.tokenizer(all, { add_special_tokens: false });
   const began = performance.now(),
     cut = sentences(),
@@ -117,8 +118,12 @@ async function answer({ job, system, past, said, look, most = 90 }: Extract<AskB
   await model.generate({
     ...input,
     max_new_tokens: most,
-    repetition_penalty: 1.05,
-    ...(kind === 'small' ? { do_sample: false } : { do_sample: true, temperature: 0.3, top_k: 40 }),
+    repetition_penalty: 1.06,
+    ...(kind === 'small'
+      ? { do_sample: true, temperature: 0.4, top_k: 40 }
+      : qwen
+        ? { do_sample: true, temperature: 0.6, top_p: 0.9, top_k: 40 }
+        : { do_sample: true, temperature: 0.45, top_k: 40 }),
     stopping_criteria: stop,
     streamer: new TextStreamer(processor.tokenizer, {
       skip_prompt: true,

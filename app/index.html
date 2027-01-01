@@ -151,9 +151,32 @@
           ></textarea>
           <div class="chips" id="roles" aria-label="Ideas"></div>
           <button class="wide" id="role-no" hidden>Back to normal</button>
+          <div id="memory-box">
+            <div id="memory-top">
+              <h3 id="memory-h">What Mara remembers</h3>
+              <span id="memory-turns" class="memory-meta"></span>
+            </div>
+            <p class="small" id="memory-empty">Nothing yet. Talk out loud or add a note below, and they will remember it next time.</p>
+            <ul id="memories" class="memory-list" role="list" aria-labelledby="memory-h" hidden></ul>
+            <form id="memory-form" aria-labelledby="memory-h">
+              <label for="memory-in" class="visually-hidden">Add a memory</label>
+              <input
+                id="memory-in"
+                name="memory"
+                type="text"
+                maxlength="140"
+                autocomplete="off"
+                enterkeyhint="done"
+                placeholder="Add something to remember (e.g. My name is Sam)"
+              />
+              <button type="submit">Add</button>
+            </form>
+            <button type="button" class="wide" id="memory-clear" hidden>Forget all memories</button>
+          </div>
           <p class="small">
-            Everybody can have their own, the ready-made people and yours. It is kept in this browser and used when you talk to them. It
-            goes along with your words to whatever answers, so leave out anything private if that is not on this device.
+            Everybody can have their own personality and memories, the ready-made people and yours. Everything is kept privately in this
+            browser and used when you talk to them. Leave out anything secret if your answers come from an internet service instead of this
+            device.
           </p>
         </section>
         <section id="talk" role="tabpanel" aria-labelledby="t-talk" hidden>
@@ -191,7 +214,7 @@
             making another one.
           </p>
           <p>
-            <b>What is sent:</b> only in a live talk, the words you say, as text, and the personality you wrote for whoever you talk to,
+            <b>What is sent:</b> only in a live talk, the words you say, as text, and the personality and memories of whoever you talk to,
             because the answers come from the language model chosen under Answers. If it thinks on this device (the line above the Talk
             button), nothing is sent.
           </p>
@@ -200,8 +223,8 @@
             never kept.
           </p>
           <p>
-            <b>What is kept:</b> your people, their personalities and copied voices, in this browser only, until you delete them. Whoever
-            uses this browser can see them.
+            <b>What is kept:</b> your people, their personalities, their memories and copied voices, in this browser only, until you delete
+            them. Whoever uses this browser can see them.
           </p>
           <button type="button" id="all-gone">Delete everything of mine</button>
         </details>
