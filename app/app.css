@@ -1183,6 +1183,14 @@ summary svg {
 #mind.own {
   color: #9be8bd;
 }
+/* The traffic director's last decision, next to the mind label: usage is never a mystery. */
+#route {
+  opacity: 0.75;
+  white-space: nowrap;
+}
+#route:empty {
+  display: none;
+}
 #mind + #live {
   margin-top: 0;
 }

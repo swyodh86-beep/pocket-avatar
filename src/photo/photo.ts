@@ -102,11 +102,18 @@ export class PhotoAvatar {
     });
     const small: Partial<Record<Name, Uint8Array>> = {};
     try {
-      // First everything into the browser's store, one after the other: nothing big stays in the memory.
-      for (const n of NAMES) {
-        const b = await this.watch(n, file(n, got));
-        if (n === 'seen' || n === 'start' || n === 'start2') small[n] = b;
-      }
+      // First everything into the browser's store, a few at a time (the loader in files.ts caps the download lines):
+      // first-load wall time drops roughly by the parallelism, and nothing big stays in the memory — each worker
+      // drops its file before taking the next, keeping only the small ones Python needs.
+      const queue = [...NAMES];
+      await Promise.all(
+        Array.from({ length: Math.min(4, queue.length) }, async () => {
+          for (let n = queue.shift(); n; n = queue.shift()) {
+            const b = await this.watch(n, file(n, got));
+            if (n === 'seen' || n === 'start' || n === 'start2') small[n] = b;
+          }
+        }),
+      );
       await python;
       await think.ready({ seen: small.seen!, start: small.start!, start2: small.start2! });
     } catch (e) {

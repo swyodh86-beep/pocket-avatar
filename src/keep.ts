@@ -20,12 +20,14 @@ const MORE = ['clear', 'body', 'bust', 'half', 'whole', 'room'];
 let db_: Promise<IDBDatabase> | undefined;
 export const open = () =>
   (db_ ??= new Promise<IDBDatabase>((ok, no) => {
-    const r = indexedDB.open('avatar-mine', 2);
+    const r = indexedDB.open('avatar-mine', 3);
     r.onupgradeneeded = () => {
       for (const s of ['people', 'voices', 'memories'])
         if (!r.result.objectStoreNames.contains(s)) r.result.createObjectStore(s, { keyPath: 'id' });
       for (const s of ['photos', 'faces', 'heard'])
         if (!r.result.objectStoreNames.contains(s)) r.result.createObjectStore(s);
+      // The traffic director's decision log: training data for a future tiny classifier. Local only, capped FIFO.
+      if (!r.result.objectStoreNames.contains('routes')) r.result.createObjectStore('routes', { autoIncrement: true });
     };
     r.onsuccess = () => {
       r.result.onversionchange = () => {
@@ -42,7 +44,7 @@ export const open = () =>
       no(r.error);
     };
   }));
-const STORES = ['people', 'voices', 'photos', 'faces', 'heard', 'memories'];
+const STORES = ['people', 'voices', 'photos', 'faces', 'heard', 'memories', 'routes'];
 /** One go at the store: what `f` asked for, once all of it is safely written. */
 export async function go<T>(way: IDBTransactionMode, f: (s: (name: string) => IDBObjectStore) => IDBRequest<T> | void): Promise<T> {
   const t = (await open()).transaction(STORES, way);
@@ -145,6 +147,32 @@ export async function takeVoice(id: string) {
     s('heard').delete(id);
   });
   return () => voice(v, x!);
+}
+/** One traffic-director decision, kept only in this browser as future classifier training data. */
+export type RouteLog = { q: string; route: string; confidence: number; reason: string; at: number; micros: number };
+const ROUTE_CAP = 2000;
+/** Logs a routing decision, dropping the oldest beyond the cap (FIFO). Fire-and-forget: never blocks a reply. */
+export async function routeLog(entry: RouteLog): Promise<void> {
+  const db = await open();
+  await new Promise<void>((ok, no) => {
+    const t = db.transaction('routes', 'readwrite'),
+      store = t.objectStore('routes');
+    store.add(entry);
+    const counted = store.count();
+    counted.onsuccess = () => {
+      let excess = counted.result - ROUTE_CAP;
+      if (excess <= 0) return;
+      const cursor = store.openCursor();
+      cursor.onsuccess = () => {
+        const c = cursor.result;
+        if (!c || excess-- <= 0) return;
+        c.delete();
+        c.continue();
+      };
+    };
+    t.oncomplete = () => ok();
+    t.onabort = t.onerror = () => no(t.error ?? new Error('store'));
+  });
 }
 export const clear = () =>
   go<void>('readwrite', s => {

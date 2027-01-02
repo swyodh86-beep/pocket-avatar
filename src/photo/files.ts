@@ -173,13 +173,16 @@ export async function stock(share: (part: number) => void, stop: AbortSignal) {
   const names = [...new Set<Name>([...NAMES, ...FOR_CLEAR, 'one', 'one_', ...(Object.keys(OWNS) as Name[])])],
     all = names.reduce((a, n) => a + about(n)[1], 0);
   let sum = 0;
-  for (const n of names) {
-    if (stop.aborted) return;
-    await file(n, b => {
-      sum += b;
-      share(sum / all);
-    });
-  }
+  const queue = [...names];
+  await Promise.all(
+    Array.from({ length: Math.min(4, queue.length) }, async () => {
+      for (let n = queue.shift(); n && !stop.aborted; n = queue.shift())
+        await file(n, b => {
+          sum += b;
+          share(sum / all);
+        });
+    }),
+  );
 }
 
 /** The light drawing network leaves lips a little open; they are pressed this much more for it. */

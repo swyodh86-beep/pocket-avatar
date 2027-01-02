@@ -18,6 +18,7 @@ import { deafen, ears, listen, record, type Ear } from '../src/ear';
 import CAST from '../src/characters.json';
 import { asset, crew, runtime } from '../src/assets';
 import { ARRIVED, openAI, server, type Brain, type Who } from '../src/brains';
+import { route as direct, type Decision } from '../src/director';
 import { credit } from '../src/credit';
 import speaking_ from '../src/speech/worker.ts?worker&url';
 import nano_ from '../src/speech/nano.ts?worker&url';
@@ -38,6 +39,33 @@ const tell = (text = '') => {
   if (news.textContent !== text) news.textContent = text;
 };
 const wait = (s: number) => new Promise(r => setTimeout(r, s * 1000));
+
+/** Per-turn latency, kept rolling (last 20) so "laggy" becomes numbers: route, brain first line, face ready, first sound. */
+type TurnLatency = {
+  at: number;
+  route: string;
+  confidence?: number;
+  brainFirstMs?: number;
+  faceReadyMs?: number;
+  firstSoundMs?: number;
+  gaps?: number;
+};
+const LATENCY_KEY = 'mara-latency';
+const latencyLog = (): TurnLatency[] => {
+  try {
+    const l = JSON.parse(localStorage.getItem(LATENCY_KEY) ?? '[]') as TurnLatency[];
+    return Array.isArray(l) ? l : [];
+  } catch {
+    return [];
+  }
+};
+const recordLatency = (turn: TurnLatency) => {
+  try {
+    localStorage.setItem(LATENCY_KEY, JSON.stringify([...latencyLog(), turn].slice(-20)));
+  } catch {
+    /* It works without. */
+  }
+};
 
 // The four steps.
 const tabs = [...document.querySelectorAll<HTMLButtonElement>('.steps [role=tab]')];
@@ -1461,6 +1489,21 @@ async function main() {
       );
     }
   };
+  /** The rolling latency log, as lines for Copy details: last turn in full, then averages over the last 20. */
+  function latencyLines(): string[] {
+    const log = latencyLog();
+    if (!log.length) return ['latency: no turns recorded yet'];
+    const s = (ms?: number) => (ms === undefined ? '-' : `${(ms / 1000).toFixed(2)} s`),
+      avg = (pick: (t: TurnLatency) => number | undefined) => {
+        const xs = log.map(pick).filter((x): x is number => x !== undefined);
+        return xs.length ? s(xs.reduce((a, b) => a + b, 0) / xs.length) : '-';
+      },
+      last = log[log.length - 1];
+    return [
+      `last turn: route ${last.route}${last.confidence !== undefined ? ` (${last.confidence.toFixed(2)})` : ''}, brain first line ${s(last.brainFirstMs)}, face ready ${s(last.faceReadyMs)}, first sound ${s(last.firstSoundMs)}, waits ${last.gaps ?? '-'}`,
+      `last ${log.length} turns avg: brain first line ${avg(t => t.brainFirstMs)}, face ready ${avg(t => t.faceReadyMs)}, first sound ${avg(t => t.firstSoundMs)}`,
+    ];
+  }
   /** For somebody who tells us that something is slow: what this device is and how it did. Nothing about them, and it goes nowhere by itself. */
   async function details() {
     const g = await (navigator as any).gpu?.requestAdapter().catch(() => null),
@@ -1472,6 +1515,7 @@ async function main() {
       `chip ${g ? `${g.info?.vendor} ${g.info?.architecture}` : 'none'}${cpu ? `, drawn by the ${alive?.seen.chip || 'processor'}` : ''}, ${n(alive?.seen.fps ?? NaN, 0)} pictures a second, ${n(alive?.seen.each ?? NaN, 0)} ms each`,
       `voice ${voice} ${n(stats.rate || NaN)}x, first sound ${n(stats.first / 1000)} s, waits ${stats.gaps}`,
       `page stuck ${n(tempo.stuck.most / 1000)} s at most, ${n(tempo.stuck.all / 1000)} s together`,
+      ...latencyLines(),
     ].join('\n');
   }
   /** The visitor wants the full face although this device is slow. */
@@ -1590,7 +1634,8 @@ async function main() {
 
   // In a talk one's own photo is alive all the time, drawn as it goes.
   let alive: PhotoLive | undefined,
-    waking = 0;
+    waking = 0,
+    faceReadyAt = 0; // when the full face last became ready, for latency records
   // A phone with too little memory reloads the page in the middle of it. The mark is still there then, and only the video is offered.
   const phone =
       (navigator.maxTouchPoints > 1 && matchMedia('(pointer: coarse)').matches) || (import.meta.env.DEV && location.search === '?phone'),
@@ -1669,6 +1714,7 @@ async function main() {
     made.pause();
     made.hidden = true;
     alive = l;
+    faceReadyAt = performance.now();
     waited = false;
     if (instead) {
       face!.stop();
@@ -1885,7 +1931,7 @@ async function main() {
           parts_.voice = data.share;
           if (theirs) far(0.6 + 0.35 * data.share);
           idle();
-          if (slowVoice(data.share) && speaking && !ear && !sampling && !learnt.has(voice)) {
+          if (slowVoice(data.share) && (speaking || sampling) && !learnt.has(voice)) {
             load.hidden = false;
             load.value = data.share;
             tell(`Loading the voice, only this once… ${Math.round(data.share * 100)}%`);
@@ -2126,11 +2172,12 @@ async function main() {
       speakAs,
     )(voice);
     noted();
+    // Tense-neutral on purpose: this label outlives any one utterance, so it must never claim speech that ended.
     who.textContent = isOwn(voice)
-      ? `It speaks with the voice you added${isPlain(called(voice)) ? '' : `, ${called(voice)}`}.`
+      ? `Voice: the one you added${isPlain(called(voice)) ? '' : `, ${called(voice)}`}.`
       : mate()
-        ? 'Your computer’s own voice is speaking.'
-        : `${called(voice)} is speaking.`;
+        ? 'Voice: your computer’s own.'
+        : `Voice: ${called(voice)}.`;
     $('clone').lastElementChild!.textContent = owns.length ? 'Add another voice' : 'Add your own voice';
     $('mixer').hidden = !mixing;
     $('mix').ariaExpanded = String(mixing);
@@ -2480,6 +2527,11 @@ async function main() {
     speech?.postMessage({ stop: true } satisfies Ask);
     speaking = sampling = plainly = false;
     speak.textContent = 'Speak';
+    load.hidden = true;
+    // Status must match reality after a stop/finish: clear transient banners (a newer, unrelated message keeps
+    // the banner) and refresh the face-mode line so "simple mouth" does not linger once nothing is speaking.
+    if (/^(A simple mouth|Loading the voice|One moment|Waking up)/.test(news.textContent ?? '')) tell();
+    how(why_);
   }
   let warming: Promise<void> | undefined,
     waited = false, // once is enough
@@ -2497,15 +2549,25 @@ async function main() {
       warming = undefined;
     }));
   }
+  const saveData = () => !!(navigator as { connection?: { saveData?: boolean } }).connection?.saveData;
   const early = () => {
+    if (saveData()) return; // data-saver means it: no speculative downloads
     void warm().catch(e => console.warn('warm', e));
   };
-  $('t-talk').addEventListener('click', () => {
-    if (isMe(who_) && !shots.has(who_)) early();
-  }); // everything for one's own is here already
-  text.addEventListener('focus', () => {
-    if (isMe(who_) || alive) early();
-  });
+  // Pre-warm on first real intent, so Speak/Talk does not pay the whole first load: on a computer the first
+  // pointer or key anywhere; on a phone, opening the Say tab (memory and data stay respected via warm()'s guards).
+  let prewarmed = false;
+  const prewarm = () => {
+    if (prewarmed) return;
+    prewarmed = true;
+    early();
+  };
+  if (!phone) {
+    addEventListener('pointerdown', prewarm, { once: true });
+    addEventListener('keydown', prewarm, { once: true });
+  }
+  $('t-talk').addEventListener('click', () => early());
+  text.addEventListener('focus', () => early());
   text.addEventListener('input', () => {
     filmed();
     if (text.value.trim()) early();
@@ -2528,7 +2590,9 @@ async function main() {
     made.pause();
     made.hidden = true;
     tell();
-    const now = ++job;
+    const now = ++job,
+      sayAsked = performance.now(),
+      faceWasReady = !!alive;
     speaking = true;
     stats.first = 0;
     patience(now);
@@ -2572,6 +2636,13 @@ async function main() {
           yield line;
         })(),
       );
+      recordLatency({
+        at: Date.now(),
+        route: 'SAY',
+        faceReadyMs: faceWasReady ? 0 : faceReadyAt > sayAsked ? faceReadyAt - sayAsked : undefined,
+        firstSoundMs: stats.first || undefined,
+        gaps: stats.gaps,
+      });
     } catch (error) {
       console.warn(error);
       quiet();
@@ -2588,8 +2659,26 @@ async function main() {
       words: string[] = [];
     let late = false,
       all_ = false;
-    await createLips();
-    await learn(voice);
+    // Hard first-sound deadline: a first-visit voice download must never sit in "Stop" indefinitely. If the
+    // voice is not ready in time, say so plainly and stop cleanly instead of hanging.
+    const FIRST_SOUND_MS = 20000;
+    try {
+      await Promise.race([
+        (async () => {
+          await createLips();
+          await learn(voice);
+        })(),
+        wait(FIRST_SOUND_MS / 1000).then(() => {
+          throw new Error('voice deadline');
+        }),
+      ]);
+    } catch (e) {
+      if (id === job && (e as Error).message === 'voice deadline') {
+        tell('The voice is taking too long to load. Check the connection and try again.');
+        quiet();
+      }
+      throw e;
+    }
     if (id !== job) return;
     tell();
     const held: Float32Array<ArrayBuffer>[] = [];
@@ -2605,6 +2694,14 @@ async function main() {
     await new Promise<void>((ok, no) => {
       const gone = setInterval(() => {
           if (id !== job) return end();
+          // Hard deadline, whatever the device: no first sound in 20 s means stop waiting on this voice.
+          if (!started && performance.now() - asked > 20000) {
+            late = true;
+            speech?.terminate();
+            speech = undefined;
+            learnt.clear();
+            return end();
+          }
           // no sound yet, and far slower than it would be heard: the device's own voice takes over
           const time = (performance.now() - began) / 1000;
           if (started || !began || time < 6 || made > time * 0.4 || dumb || phone || isMe(who_) || !device.find(tongue, true)) return;
@@ -2749,6 +2846,8 @@ async function main() {
         no(e as Error);
       });
     });
+    if (late && id === job && !mate())
+      tell('The voice is taking too long to load. Check the connection and try again.');
     if (late && id === job)
       return spoken(
         (async function* () {
@@ -3313,78 +3412,108 @@ async function main() {
     (t.toLowerCase().match(/[\p{L}\p{M}\p{N}']+/gu) ?? []).flatMap(w =>
       /[\u3040-\u30ff\u4e00-\u9fff]/.test(w) && w.length > 2 ? Array.from({ length: w.length - 1 }, (_, i) => w.slice(i, i + 2)) : w,
     );
+  /** The traffic director's decision, shown next to the mind label and logged locally as classifier training data. */
+  function decide(q: string): Decision {
+    const d = direct(q, { cloudAvailable: !!chosen(), localAvailable: !!local() });
+    const label = { STOP: 'Stop', TOOL: 'Tool', LOCAL: 'Local', CLOUD: 'Cloud', ASK: 'Local?' }[d.route];
+    $('route').textContent = `· ${label} ${d.confidence.toFixed(2)}`;
+    $('route').title = d.reason;
+    void keep
+      .routeLog({ q, route: d.route, confidence: d.confidence, reason: d.reason, at: Date.now(), micros: d.micros })
+      .catch(() => {});
+    return d;
+  }
+  /** Direct commands the director caught: handled without any brain. Timers and the clock are real; the rest say
+   * plainly that they are not wired up yet instead of pretending. */
+  function tool(q: string, d: Decision) {
+    const text = q.toLowerCase(),
+      mins = /(\d+(?:\.\d+)?)\s*(second|minute|hour)/.exec(text),
+      ms = mins ? +mins[1] * (mins[2] === 'hour' ? 3600e3 : mins[2] === 'minute' ? 60e3 : 1e3) : 0,
+      when = mins ? `${mins[1]} ${mins[2]}${+mins[1] === 1 ? '' : 's'}` : '';
+    let line: string;
+    if (d.tool === 'clock') line = `It is ${new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}.`;
+    else if ((d.tool === 'timer' || d.tool === 'reminder') && ms > 0) {
+      line = d.tool === 'timer' ? `Timer set for ${when}.` : `Okay, I will remind you in ${when}.`;
+      setTimeout(() => {
+        if (speaking) tell(d.tool === 'timer' ? 'Timer done.' : 'Reminder: the time you asked about is up.');
+        else void introduce(d.tool === 'timer' ? 'Timer done.' : 'Reminder: the time you asked about is up.');
+      }, ms);
+    } else if (d.tool === 'reminder') line = 'Tell me when, like “remind me in 20 minutes”, and I will keep track.';
+    else if (d.tool === 'timer') line = 'Tell me how long, like “set a timer for 20 minutes”.';
+    else line = 'I heard a direct command, but that tool is not wired up yet.';
+    void answer(q, line, true, d);
+  }
   function heard(q: string) {
     if (!q) {
       alive?.react('rest');
       return idle();
     }
     spokeThisCall = true;
+    const d = decide(q);
+    if (d.route === 'STOP') {
+      // Hard rule: never reaches a model.
+      thinking?.abort();
+      thinking = undefined;
+      quiet();
+      alive?.react('rest');
+      return idle();
+    }
     alive?.react('think');
     thinking?.abort();
-    void answer(q);
+    if (d.route === 'TOOL') return tool(q, d);
+    void answer(q, undefined, false, d);
   }
-  async function answer(q: string, known?: string, unasked = false) {
+  async function answer(q: string, known?: string, unasked = false, decision?: Decision) {
     const mine = visit,
       target = who_,
       stop = (thinking = new AbortController()),
-      asked = performance.now();
-    let a = '';
+      asked = performance.now(),
+      faceWasReady = !!alive;
+    let a = '',
+      brainFirstMs: number | undefined;
     if (!unasked && q !== LOOK && q !== SHOW) learnNotes(target, extractFacts(q));
     you.textContent = unasked ? '' : `You: ${q}`;
     reply.textContent = '';
     show('Thinking…', true);
 
-    async function* lines() {
-      if (known) {
-        yield (reply.textContent = a = known);
-        return;
-      }
-      const k = local();
-      if (k) {
-        const fixed = care(q) ?? sum(q);
-        if (fixed) {
-          yield (reply.textContent = a = fixed);
+    async function* localLines(k: NonNullable<ReturnType<typeof local>>) {
+      try {
+        const look = eyes && seeing(q) ? await glance() : undefined;
+        if (look === 'dark') {
+          yield (reply.textContent = a = 'I cannot see anything right now. Your camera looks dark or covered.');
           return;
         }
-        try {
-          const look = eyes && seeing(q) ? await glance() : undefined;
-          if (look === 'dark') {
-            yield (reply.textContent = a = 'I cannot see anything right now. Your camera looks dark or covered.');
-            return;
+        let n = 0; // two sentences about a picture are enough
+        for await (const l of own_brain.say(
+          {
+            system: rules(self(), !!look),
+            past: past.slice(k === 'small' ? -6 : -8),
+            said: look ? shown(q, side === 'environment') : q,
+            look,
+          },
+          stop.signal,
+        )) {
+          const t = look ? seen(l, !a, side === 'environment') : l;
+          if (!t) continue;
+          if (!a && q === LOOK && !/^h(i|ey|ello)\b/i.test(t)) {
+            a = 'Oh hi, now I see you!';
+            yield a;
           }
-          let n = 0; // two sentences about a picture are enough
-          for await (const l of own_brain.say(
-            {
-              system: rules(self(), !!look),
-              past: past.slice(k === 'small' ? -6 : -8),
-              said: look ? shown(q, side === 'environment') : q,
-              look,
-            },
-            stop.signal,
-          )) {
-            const t = look ? seen(l, !a, side === 'environment') : l;
-            if (!t) continue;
-            if (!a && q === LOOK && !/^h(i|ey|ello)\b/i.test(t)) {
-              a = 'Oh hi, now I see you!';
-              yield a;
-            }
-            a += (a && ' ') + t;
-            reply.textContent = a;
-            yield t;
-            if (look && (++n === 2 || t === NOTHING)) break;
-          }
-          if (!a && !stop.signal.aborted) yield (reply.textContent = SAY.away);
-        } catch (e) {
-          if (stop.signal.aborted) return;
-          console.warn(e);
-          if (!a) yield (reply.textContent = SAY.away);
+          a += (a && ' ') + t;
+          reply.textContent = a;
+          yield t;
+          if (look && (++n === 2 || t === NOTHING)) break;
         }
-        return;
+      } catch (e) {
+        if (stop.signal.aborted) return;
+        console.warn(e);
       }
+    }
+    async function* cloudLines() {
       try {
         const ask = brain(self());
         if (!ask) {
-          yield (reply.textContent = SAY.none);
+          yield (reply.textContent = a = SAY.none);
           return;
         }
         const out = await ask(q, past, stop.signal);
@@ -3394,15 +3523,57 @@ async function main() {
           reply.textContent = a;
           yield x;
         }
-        if (!a) yield (reply.textContent = SAY.away);
+        if (!a && !stop.signal.aborted) yield (reply.textContent = a = SAY.away);
       } catch (e) {
         if (stop.signal.aborted) return;
         console.warn(e);
-        if (!a) yield (reply.textContent = /429/.test(String(e)) ? SAY.enough : navigator.onLine ? SAY.away : SAY.off);
+        if (!a) yield (reply.textContent = a = /429/.test(String(e)) ? SAY.enough : navigator.onLine ? SAY.away : SAY.off);
+      }
+    }
+    async function* lines() {
+      if (known) {
+        yield (reply.textContent = a = known);
+        return;
+      }
+      // Canned care/summary shortcuts stay ahead of both brains: they were already a mini-director.
+      const fixed = care(q) ?? sum(q);
+      if (fixed) {
+        yield (reply.textContent = a = fixed);
+        return;
+      }
+      const k = local(),
+        route = decision?.route;
+      // Route-aware brain choice. Fallbacks are visible in the route indicator, never silent.
+      if (route === 'CLOUD' && chosen()) return yield* cloudLines();
+      if (route === 'CLOUD' && k) {
+        $('route').textContent = '· Local (no cloud set up)';
+        return yield* localLines(k);
+      }
+      if ((route === 'LOCAL' || route === 'ASK') && !k && chosen()) {
+        $('route').textContent = '· Cloud (no local brain)';
+        return yield* cloudLines();
+      }
+      if (k) {
+        yield* localLines(k);
+        if (a || stop.signal.aborted) return;
+        // ASK escalation: the local brain came up empty, so the big brain gets its turn.
+        if (route === 'ASK' && chosen()) {
+          $('route').textContent = '· Cloud (local came up empty)';
+          return yield* cloudLines();
+        }
+        yield (reply.textContent = a = SAY.away);
+        return;
+      }
+      yield* cloudLines();
+    }
+    async function* timed() {
+      for await (const line of lines()) {
+        brainFirstMs ??= performance.now() - asked;
+        yield line;
       }
     }
     try {
-      await voiced(lines(), () => {
+      await voiced(timed(), () => {
         if (thinking === stop) thinking = undefined;
         skip.disabled = false;
         show(echo ? 'Speaking. Tap Skip to stop me.' : 'Speaking. You can interrupt me.');
@@ -3412,6 +3583,15 @@ async function main() {
       console.warn(e);
       if (mine === visit) hangUp('The voice did not start. Check the connection and try again.');
     }
+    recordLatency({
+      at: Date.now(),
+      route: decision?.route ?? (known ? 'KNOWN' : local() ? 'LOCAL' : 'CLOUD'),
+      confidence: decision?.confidence,
+      brainFirstMs,
+      faceReadyMs: faceWasReady ? 0 : faceReadyAt > asked ? faceReadyAt - asked : undefined,
+      firstSoundMs: stats.first || undefined,
+      gaps: stats.gaps,
+    });
     if (a && mine === visit) {
       past.push({ q, a });
       if (past.length > MAX_TURNS) past = past.slice(-MAX_TURNS);
@@ -3508,7 +3688,7 @@ async function main() {
   const minded = () => {
     const k = mind.local,
       b = $('mind');
-    b.lastElementChild!.textContent = k
+    b.querySelector('span:not(#route)')!.textContent = k
       ? MIND_LABEL[k]
       : chosen()
         ? 'Talk offline, or let it see you'
@@ -3647,9 +3827,22 @@ async function main() {
     while (mine === visit && !(ear && ready())) await wait(0.1);
     if (mine !== visit) return;
     if (speaking) quiet();
+    if (known) {
+      alive?.react('think');
+      thinking?.abort();
+      return void answer(q, known);
+    }
+    const d = decide(q);
+    if (d.route === 'STOP') {
+      thinking?.abort();
+      thinking = undefined;
+      quiet();
+      return idle();
+    }
     alive?.react('think');
     thinking?.abort();
-    void answer(q, known);
+    if (d.route === 'TOOL') return tool(q, d);
+    void answer(q, undefined, false, d);
   }
   $('bye').onclick = () => hangUp();
   skip.onclick = () => {
