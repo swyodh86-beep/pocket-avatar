@@ -1,7 +1,7 @@
 {
  "id": "./",
- "name": "Pocket Avatar",
- "short_name": "Avatar",
+ "name": "Aura",
+ "short_name": "Aura",
  "description": "Bring a photo to life, give it a voice and talk with it. Everything stays on your device.",
  "start_url": "./",
  "scope": "./",

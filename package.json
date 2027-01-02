@@ -15,6 +15,7 @@
     "app": "vite --open --config vite.app.config.ts",
     "build": "vite build",
     "build:app": "vite build --config vite.app.config.ts",
+    "build:apk": "npm run build:app && ./android/gradlew -p android assembleRelease",
     "assets": "node scripts/assets.mjs",
     "check": "tsc --noEmit"
   },

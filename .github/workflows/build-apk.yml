@@ -1,0 +1,33 @@
+# Builds the Aura Android APK wrapping `npm run build:app` and uploads it as a downloadable workflow artifact.
+name: Build Aura Android APK
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+      - run: npm ci
+      - run: npm run build:apk
+      - name: Stage Aura.apk
+        run: cp android/app/build/outputs/apk/release/app-release.apk Aura.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Aura-APK
+          path: Aura.apk
