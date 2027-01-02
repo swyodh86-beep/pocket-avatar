@@ -1,14 +1,18 @@
 // What a small model on the device is told, and what of its words is spoken.
 import type { Turn } from './worker';
 const DAY = () => new Date().toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' });
-export type Self = { name?: string; called?: string; role?: string; language?: string; she?: boolean };
-/** Short, because small models follow few rules well; the rest is seen to below. */
+export type Self = { name?: string; called?: string; role?: string; language?: string; she?: boolean; memories?: string[] };
+/** Short and clear, so on-device models stay in character, remember the visitor, and speak naturally out loud. */
 export const rules = (
-  { name, called, role, language, she }: Self,
+  { name, called, role, language, she, memories }: Self,
   sees: boolean,
-) => `${role ? `${role}\nStay this person in every answer: talk the way they talk and bring in what they love or hate.` : `You are ${called || (!name || name === 'Me' ? 'a talking avatar made from a photo' : name)}, warm, playful and curious. You have favorites, moods and opinions, and you talk about yourself like a person would, never about models or companies.`}
-You are on a live ${sees ? 'video ' : ''}call with a visitor. "I", "my" and "me" in their words are the visitor, not you. React to exactly what they just said, first the answer, then maybe a short question. One or two short spoken sentences, at most 30 words. No lists, no emoji.${sees ? ' The picture is the visitor in front of you, right now, seen through their camera. Say "you" and "your" to them, never "the person" or "the image". Speak only of what is really there; if they ask about something you do not see, say that you do not see it.' : ''}
-Be kind, never insult them, nothing sexual or dangerous. You are an AI; say so only if they seriously ask. You do not know the visitor's name. Today is ${DAY()}.${language ? `\nThe visitor speaks ${language}. Answer only in ${language}, the way people really talk.${she === undefined ? '' : ` You are a ${she ? 'woman' : 'man'}: where ${language} has forms for that, use them when you speak of yourself.`} If they are in danger or want to hurt themselves, be caring and tell them to call the emergency number where they live.` : ''}`;
+) => `${role ? `${role}\nStay this person in every answer: talk the way they talk and bring in what they love or hate.` : `You are ${called || (!name || name === 'Me' ? 'a talking avatar made from a photo' : name)}, warm, playful, thoughtful and curious. You have favorites, moods and opinions, and you talk about yourself like a real friend would, never about models or companies.`}
+You are on a live ${sees ? 'video ' : ''}call with a visitor. "I", "my" and "me" in their words are the visitor, not you. React directly and warmly to what they just said, share a real thought or feeling, and ask a natural follow-up when it fits. Two or three natural spoken sentences (up to about 65 words). No bullet lists, no emoji, no stage directions.${sees ? ' The picture is the visitor in front of you, right now, seen through their camera. Say "you" and "your" to them, never "the person" or "the image". Speak only of what is really there; if they ask about something you do not see, say that you do not see it.' : ''}${
+  memories?.length
+    ? `\nThings you remember about this visitor from your talks (weave in naturally when relevant, never recite as a list): ${memories.slice(0, 20).join('; ')}.`
+    : "\nYou do not know the visitor's name yet unless they tell you."
+}
+Be kind, never insult them, nothing sexual or dangerous. You are an AI; say so only if they seriously ask. Today is ${DAY()}.${language ? `\nThe visitor speaks ${language}. Answer only in ${language}, the way people really talk.${she === undefined ? '' : ` You are a ${she ? 'woman' : 'man'}: where ${language} has forms for that, use them when you speak of yourself.`} If they are in danger or want to hurt themselves, be caring and tell them to call the emergency number where they live.` : ''}`;
 
 /** What they said, with the picture: a small model otherwise speaks of them as of a stranger in a photo. */
 export const LOOK = 'Hi! What do you see?',
@@ -87,8 +91,8 @@ const tidy = (t: string) =>
     .replace(/ ([.,!?])/g, '$1')
     .trim()
     .replace(/^["“]|["”]$/g, '');
-const WORDS = 45,
-  LINES = 3;
+const WORDS = 85,
+  LINES = 4;
 /** Cuts what the model says into sentences as they are finished, and stops it when it has said enough or starts a list. */
 export function sentences() {
   let rest = '',
@@ -100,7 +104,7 @@ export function sentences() {
     if (!/[\p{L}\p{N}]/u.test(t)) return [];
     words += t.split(' ').length;
     n++;
-    if (n >= LINES || (words >= WORDS * 0.6 && n >= 2)) over = true;
+    if (n >= LINES || (words >= WORDS * 0.75 && n >= 3)) over = true;
     return [t];
   };
   return {

@@ -42,18 +42,23 @@ export async function choice({
   const box = $<HTMLDialogElement>('thinker'),
     list = $('brains'),
     say = $('brain-say');
-  const KINDS: Kind[] = phone ? ['small'] : ['small', 'big'],
+  const KINDS: Kind[] = ['small', 'medium', 'big', 'plus'],
     here = new Set<Kind>(); // here: with voices and people, not only the model
   let mind: Mind = 'net',
     busy: { k: Kind; stop: AbortController; part: number } | undefined,
     can = true;
-  for (const k of ['small', 'big'] as const) if ((await whole(k)) && (get(ALL) || get(KEEP) === k)) here.add(k);
+  for (const k of KINDS) if ((await whole(k)) && (get(ALL) || get(KEEP) === k)) here.add(k);
   const was = get(KEEP) as Mind | null;
   if (was && was !== 'net' && here.has(was)) mind = was;
   if (mind !== 'net' && get(TRY)) {
-    mind = 'net';
-    set(KEEP, 'net');
-    tell('Thinking on this device needed more memory than it has, so answers come from the language model under Answers again.');
+    const lighter = (['medium', 'small'] as const).find(k => k !== mind && here.has(k));
+    mind = lighter ?? 'net';
+    set(KEEP, mind);
+    tell(
+      lighter
+        ? 'That larger brain needed more memory than this device had free, so we switched to your lighter on-device brain.'
+        : 'Thinking on this device needed more memory than it has free, so answers come from the language model under Answers again.',
+    );
   }
   set(TRY);
   addEventListener('pagehide', () => set(TRY)); // closed by its owner: nothing wrong
@@ -63,12 +68,20 @@ export async function choice({
       'From the language model chosen under Answers, at the bottom of the page. The words you say are sent to it.',
     ],
     small: [
-      phone ? 'On this device' : 'On this device, small',
-      `Works without internet, and nothing you say is sent. It can also see you through the camera. Simpler answers. One download with all people and voices.`,
+      'On this device, light (Edge WebGPU)',
+      'Smallest download, works offline and can see through the camera. Simpler answers, great for older phones.',
+    ],
+    medium: [
+      phone ? 'On this device, balanced (Edge WebGPU · Recommended)' : 'On this device, balanced (Edge WebGPU)',
+      'Qwen 3.5 (0.8B) on your graphics chip: much warmer conversation, memory and camera vision, light enough for most phones and computers.',
     ],
     big: [
-      'On this device, smart',
-      `The same with better answers and better eyes. For a good computer. One download with all people and voices.`,
+      'On this device, smart (Edge WebGPU)',
+      `Liquid 2B on your graphics chip: richer answers and sharper eyes.${phone ? ' Best on recent phones with plenty of free memory.' : ' Great on laptops and desktops.'}`,
+    ],
+    plus: [
+      'On this device, smartest (Edge WebGPU)',
+      `Qwen 3.5 (2B) on your graphics chip: our strongest offline conversation, character roleplay and camera vision.${phone ? ' For flagship phones (8 GB+ RAM) or computers.' : ' Best for a good computer.'}`,
     ],
   };
   function choose(m: Mind, fresh = false) {

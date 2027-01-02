@@ -18,6 +18,23 @@ The network that draws every face is **2.1 MB**.
 
 </div>
 
+## ✨ What’s Added in This Edition (Edge WebGPU + Persistent Memories)
+
+Everything that makes Pocket Avatar special — the 2.1 MB 60 fps face painter, 38 characters, 41 voices, voice cloning, 31 languages, and photo-to-avatar magic — works **100% unchanged**. Built right on top of it:
+
+1. **4 On-Device Edge WebGPU Brains (Unlocked on Phones & PCs):**
+   - **Light (0.3 GB):** `LFM2.5-VL-450M` — fastest and smallest download for older phones.
+   - **Balanced (0.7 GB · Recommended):** `Qwen3.5-0.8B` — much warmer conversation, roleplay, memory, and live camera vision while fitting comfortably on mobile graphics chips.
+   - **Smart (1.3 GB):** `LFM3-VL-2B` — unlocked on phones as well as computers (with automatic fallback if a device runs short on memory).
+   - **Smartest (1.6 GB):** `Qwen3.5-2B` — strongest offline conversation, humor, character roleplay, and live camera vision on WebGPU.
+2. **Warmer, More Natural Conversation Flow:**
+   - Replaced robotic greedy decoding and the strict 30-word cutoff with natural sampling, deeper turn context, and smooth 2–3 sentence spoken pacing.
+3. **Persistent Per-Avatar Memories (100% Private in Your Browser):**
+   - Each character (and every photo avatar you create) automatically remembers key personal facts you tell them out loud (your name, pets, favorites, projects, *"Remember that…"*) **plus** your recent conversation history across sessions and app restarts.
+   - View, add, or delete individual memory pills anytime under the **Personality** tab (**What [Name] remembers**).
+4. **1-Click Free Phone & PC Hosting (GitHub Pages):**
+   - Once merged to `main`, go to your repo’s **Settings → Pages → Build and deployment → Source: GitHub Actions**. Within ~1 minute your app is live at `https://<your-username>.github.io/pocket-avatar/` — open it on your phone and tap **Add to Home Screen**!
+
 ## See it
 
 <a href="https://cdn.jsdelivr.net/gh/kerpopule/pocket-avatar@1.0.0/docs/pocket-avatar.mp4"><img src="docs/film.jpg" width="100%" alt="Watch the film, 71 seconds, with sound"></a>

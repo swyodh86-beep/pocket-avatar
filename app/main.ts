@@ -6,6 +6,7 @@ import { createAudioLipsync, type AudioLipsync } from '../src/lipsync/audio';
 import type { VoiceModel } from '../src/lipsync/follow';
 import type { Ask, Tell } from '../src/speech/worker';
 import * as keep from '../src/keep';
+import { extractFacts, MAX_TURNS, mergeNotes, normalizeNote, type Memory } from '../src/memories';
 import * as device from '../src/speech/device';
 import * as tempo from '../src/pace';
 import { colour } from '../src/speech/match';
@@ -160,6 +161,12 @@ async function main() {
     picture: string | undefined; // picture: the photo of whoever of one's own is on the screen
   let mine_: keep.Person[] = [],
     owns: keep.Voice[] = [];
+  const memories_ = new Map<string, Memory>(),
+    memOf = (id = who_): Memory => memories_.get(id) ?? { id, notes: [], turns: [], at: 0 },
+    hasMemory = (id: string) => {
+      const m = memories_.get(id);
+      return !!(m && (m.notes.length || m.turns.length));
+    };
   const me_ = (id = who_) => mine_.find(p => p.id === id);
   const ROLES = 'avatar-roles',
     roles_: Record<string, keep.Role> = (() => {
@@ -201,7 +208,7 @@ async function main() {
         label: me_(id)?.name ?? PEOPLE[id].name,
         draw: (b: HTMLButtonElement) => {
           b.append(thumb(id), me_(id)?.name ?? PEOPLE[id].name);
-          if (role_(id).role) b.dataset.role = '';
+          if (role_(id).role || hasMemory(id)) b.dataset.role = '';
           if (isMe(id)) mineToo(b);
         },
       })),
@@ -1087,6 +1094,8 @@ async function main() {
     } else if (on) await pick('mara');
     else people();
     let again: () => Promise<unknown> = async () => {};
+    const hadMem = v ? undefined : memories_.get(id);
+    if (!v) memories_.delete(id);
     try {
       if (v) again = await keep.takeVoice(id);
       else {
@@ -1106,6 +1115,7 @@ async function main() {
         await again().catch(console.warn);
         if (shot) shots.set(id, shot);
         if (known) heardBy.set(id, known);
+        if (hadMem) memories_.set(id, hadMem);
         list.splice(Math.min(at, list.length), 0, was as never);
         if (v) {
           if (on) voice = id;
@@ -1133,6 +1143,8 @@ async function main() {
     sure = 0;
     mine_ = [];
     owns = [];
+    memories_.clear();
+    past = [];
     shots.clear();
     for (const u of pics.values()) URL.revokeObjectURL(u);
     pics.clear();
@@ -1152,7 +1164,7 @@ async function main() {
     await keep.clear().catch(console.warn);
     voices();
     await pick('mara');
-    tell('Your people and voices are deleted from this browser.');
+    tell('Your people, memories and voices are deleted from this browser.');
   };
 
   let clip: File | undefined,
@@ -2813,6 +2825,7 @@ async function main() {
   let ear: Ear | undefined,
     visit = 0,
     past: { q: string; a: string }[] = [],
+    spokeThisCall = false,
     echo = false,
     echoes = 0,
     thinking: AbortController | undefined,
@@ -2874,7 +2887,8 @@ async function main() {
     if (speaking) quiet();
     const mine = ++visit;
     lost = 0;
-    past = [];
+    spokeThisCall = false;
+    past = [...memOf().turns];
     you.textContent = reply.textContent = '';
     skip.textContent = 'Skip';
     skip.disabled = true;
@@ -3016,12 +3030,20 @@ async function main() {
     }
   }
   async function greet(mine: number) {
-    if (speaking || thinking || past.length || you.textContent) return idle(); // they began to talk while the face was waking up
+    if (speaking || thinking || spokeThisCall || you.textContent) return idle(); // they began to talk while the face was waking up
     const r = role_(),
-      hi = !r.role ? (tongue === 'en' ? GREET : TONGUES[tongue].line) : (r.hi ?? (await hail()) ?? GREET);
+      mem = memOf(),
+      returning = (mem.notes.length > 0 || mem.turns.length > 0) && !!(local() || chosen()),
+      hi = returning
+        ? ((await hail(true)) ?? (!r.role ? (tongue === 'en' ? GREET : TONGUES[tongue].line) : (r.hi ?? GREET)))
+        : !r.role
+          ? tongue === 'en'
+            ? GREET
+            : TONGUES[tongue].line
+          : (r.hi ?? (await hail()) ?? GREET);
     if (mine !== visit) return;
-    if (speaking || thinking || past.length || you.textContent) return idle();
-    if (hi !== GREET) past.push({ q: 'Hello!', a: hi });
+    if (speaking || thinking || spokeThisCall || you.textContent) return idle();
+    if (!returning && hi !== GREET) past.push({ q: 'Hello!', a: hi });
     reply.textContent = hi;
     show('Hello!');
     await voiced(
@@ -3037,11 +3059,15 @@ async function main() {
     const n = me_(id)?.name;
     return n && !/^Me( \d+)?$/.test(n) ? n : '';
   };
-  const self = (): Who => ({
-    name: PEOPLE[who_]?.name ?? (named() || 'Me'),
-    ...(role_().role ? { role: role_().role } : {}),
-    ...(tongue !== 'en' ? { language: TONGUES[tongue].name, ...(isOwn(voice) ? {} : { she: woman(voice) }) } : {}), // many languages say it differently
-  });
+  const self = (): Who => {
+    const notes = memOf().notes;
+    return {
+      name: PEOPLE[who_]?.name ?? (named() || 'Me'),
+      ...(role_().role ? { role: role_().role } : {}),
+      ...(notes.length ? { memories: notes } : {}),
+      ...(tongue !== 'en' ? { language: TONGUES[tongue].name, ...(isOwn(voice) ? {} : { she: woman(voice) }) } : {}), // many languages say it differently
+    };
+  };
   function setRole(id: string, r: keep.Role) {
     const p = me_(id);
     if (p) {
@@ -3058,29 +3084,29 @@ async function main() {
       full(e);
     }
   }
-  /** How they say hello as who they are; made once and kept. */
-  async function hail() {
+  /** How they say hello as who they are; made once and kept (or freshly tailored when welcoming back someone they remember). */
+  async function hail(returning = false) {
     const id = who_,
       r = role_(),
-      k = local();
+      k = local(),
+      prompt = returning
+        ? 'The visitor is back for another call. Welcome them back warmly in one or two short spoken sentences, as who you are, naturally using their name or something you remember if it fits.'
+        : 'Say hello to me in one short sentence, as who you are.';
     if (k)
       try {
         await own_brain.begin(k);
         let hi = '';
         for await (const l of own_brain.say(
-          { system: rules(self(), false), past: [], said: 'Say hello to me in one short sentence, as who you are.', most: 40 },
+          { system: rules(self(), false), past: returning ? past.slice(-4) : [], said: prompt, most: 55 },
           AbortSignal.timeout(12000),
         ))
-          hi ||= l;
+          hi += (hi ? ' ' : '') + l;
         if (!ear && phone) {
           own_brain.end();
           parts_.brain = 0;
         }
-        if (hi && role_(id).role === r.role) {
-          setRole(id, { role: r.role, hi });
-          return hi;
-        }
-        return;
+        if (hi && !returning && role_(id).role === r.role) setRole(id, { role: r.role, hi });
+        return hi || undefined;
       } catch (e) {
         console.warn('hello', e);
         return;
@@ -3089,19 +3115,113 @@ async function main() {
     if (!ask) return;
     try {
       let hi = '';
-      const out = await ask(ARRIVED, [], AbortSignal.timeout(15000));
+      const out = await ask(returning ? `(${prompt})` : ARRIVED, returning ? past.slice(-4) : [], AbortSignal.timeout(15000));
       for await (const x of typeof out === 'string' ? [out] : out) hi += ` ${x}`;
       hi = hi.replace(/\s+/g, ' ').trim();
-      if (hi && role_(id).role === r.role) {
-        setRole(id, { role: r.role, hi });
-        return hi;
-      }
+      if (hi && !returning && role_(id).role === r.role) setRole(id, { role: r.role, hi });
+      return hi || undefined;
     } catch (e) {
       console.warn('hello', e);
     }
   }
   const role = $<HTMLTextAreaElement>('role'),
-    called_ = $<HTMLInputElement>('called');
+    called_ = $<HTMLInputElement>('called'),
+    memList = $<HTMLUListElement>('memories'),
+    memEmpty = $('memory-empty'),
+    memTurns = $('memory-turns'),
+    memForm = $<HTMLFormElement>('memory-form'),
+    memIn = $<HTMLInputElement>('memory-in'),
+    memClear = $<HTMLButtonElement>('memory-clear');
+  let clearSure = 0;
+
+  function saveMemory(m: Memory) {
+    m.at = Date.now();
+    if (m.notes.length || m.turns.length) memories_.set(m.id, m);
+    else memories_.delete(m.id);
+    void keep.memory(m).catch(full);
+  }
+  function learnNotes(id: string, incoming: string[]) {
+    if (!incoming.length) return false;
+    const cur = memOf(id),
+      { notes, changed } = mergeNotes(cur.notes, incoming);
+    if (!changed) return false;
+    saveMemory({ ...cur, notes });
+    if (id === who_) drawMemories();
+    people();
+    return true;
+  }
+  function rememberTurn(id: string, turn: { q: string; a: string }) {
+    const cur = memOf(id),
+      turns = [...cur.turns, turn].slice(-MAX_TURNS);
+    saveMemory({ ...cur, turns });
+    if (id === who_) drawMemories();
+    people();
+  }
+  function drawMemories() {
+    const whoName = PEOPLE[who_]?.name ?? (named() || 'this avatar'),
+      cur = memOf();
+    $('memory-h').textContent = `What ${whoName} remembers`;
+    memTurns.textContent = cur.turns.length
+      ? `${cur.turns.length} recent chat ${cur.turns.length === 1 ? 'turn' : 'turns'} saved`
+      : '';
+    memEmpty.hidden = cur.notes.length > 0;
+    memList.hidden = cur.notes.length === 0;
+    memClear.hidden = cur.notes.length === 0 && cur.turns.length === 0;
+    clearSure = 0;
+    memClear.textContent = 'Forget all memories';
+    memList.replaceChildren(
+      ...cur.notes.map((note, idx) => {
+        const li = document.createElement('li'),
+          span = Object.assign(document.createElement('span'), { textContent: note }),
+          del = Object.assign(document.createElement('button'), {
+            type: 'button',
+            textContent: '×',
+            ariaLabel: `Forget ${note}`,
+            onclick: () => {
+              const m = memOf(),
+                notes = m.notes.filter((_, i) => i !== idx);
+              saveMemory({ ...m, notes });
+              drawMemories();
+              people();
+            },
+          });
+        li.append(span, del);
+        return li;
+      }),
+    );
+  }
+  memForm.onsubmit = e => {
+    e.preventDefault();
+    const note = normalizeNote(memIn.value);
+    if (!note) return;
+    memIn.value = '';
+    learnNotes(who_, [note]);
+    drawMemories();
+  };
+  memClear.onclick = () => {
+    if (performance.now() - clearSure > 5000) {
+      clearSure = performance.now();
+      memClear.textContent = 'Tap again to forget everything they remember';
+      setTimeout(() => {
+        if (clearSure) {
+          clearSure = 0;
+          memClear.textContent = 'Forget all memories';
+        }
+      }, 5000);
+      return;
+    }
+    clearSure = 0;
+    memories_.delete(who_);
+    past = [];
+    void keep.forgetMemory(who_).catch(console.warn);
+    drawMemories();
+    people();
+    tell('Memories cleared for this avatar.');
+    setTimeout(() => {
+      if (news.textContent === 'Memories cleared for this avatar.') tell();
+    }, 2500);
+  };
+
   /** Keeps what is written there. */
   function soul() {
     const id = role.dataset.id;
@@ -3134,6 +3254,7 @@ async function main() {
     role.value = r.role ?? '';
     $('role-no').hidden = !r.role;
     live.lastElementChild!.textContent = `Talk to ${PEOPLE[who_]?.name ?? (named() || 'my photo')}`;
+    drawMemories();
   }
   role.onchange = called_.onchange = () => soul();
   $('roles').replaceChildren(
@@ -3197,15 +3318,18 @@ async function main() {
       alive?.react('rest');
       return idle();
     }
+    spokeThisCall = true;
     alive?.react('think');
     thinking?.abort();
     void answer(q);
   }
   async function answer(q: string, known?: string, unasked = false) {
     const mine = visit,
+      target = who_,
       stop = (thinking = new AbortController()),
       asked = performance.now();
     let a = '';
+    if (!unasked && q !== LOOK && q !== SHOW) learnNotes(target, extractFacts(q));
     you.textContent = unasked ? '' : `You: ${q}`;
     reply.textContent = '';
     show('Thinking…', true);
@@ -3230,7 +3354,12 @@ async function main() {
           }
           let n = 0; // two sentences about a picture are enough
           for await (const l of own_brain.say(
-            { system: rules(self(), !!look), past: past.slice(-4), said: look ? shown(q, side === 'environment') : q, look },
+            {
+              system: rules(self(), !!look),
+              past: past.slice(k === 'small' ? -6 : -8),
+              said: look ? shown(q, side === 'environment') : q,
+              look,
+            },
             stop.signal,
           )) {
             const t = look ? seen(l, !a, side === 'environment') : l;
@@ -3283,7 +3412,11 @@ async function main() {
       console.warn(e);
       if (mine === visit) hangUp('The voice did not start. Check the connection and try again.');
     }
-    if (a && mine === visit) past.push({ q, a });
+    if (a && mine === visit) {
+      past.push({ q, a });
+      if (past.length > MAX_TURNS) past = past.slice(-MAX_TURNS);
+      if (!unasked && a !== SAY.none && a !== SAY.away && a !== SAY.off && a !== SAY.enough) rememberTurn(target, { q, a });
+    }
     if (thinking === stop) thinking = undefined;
     quietSince = performance.now();
     if (mine === visit) idle();
@@ -3366,17 +3499,23 @@ async function main() {
 
   // Who does the thinking.
   const NOTE = $('chat-note').textContent!;
+  const MIND_LABEL = {
+    small: 'Edge WebGPU (light) · works offline',
+    medium: 'Edge WebGPU (Qwen 3.5) · works offline',
+    big: 'Edge WebGPU (Liquid 2B) · works offline',
+    plus: 'Edge WebGPU (Qwen 3.5 2B) · works offline',
+  } as const;
   const minded = () => {
     const k = mind.local,
       b = $('mind');
     b.lastElementChild!.textContent = k
-      ? 'Thinks on this device, works offline'
+      ? MIND_LABEL[k]
       : chosen()
         ? 'Talk offline, or let it see you'
-        : 'Give it a brain: free and offline';
+        : 'Give it an Edge GPU brain: free & offline';
     b.className = k ? 'own' : '';
     $('chat-note').textContent = k
-      ? 'AI answers can be wrong. It listens, sees and thinks on this device. Nothing you say or show is sent.'
+      ? 'AI answers can be wrong. It listens, sees and thinks on this device with WebGPU. Nothing you say or show is sent.'
       : NOTE;
   };
   /** Everything a talk needs besides the brain, so that it works without a connection: ears, voices, all the people, the face engine. */
@@ -3503,6 +3642,7 @@ async function main() {
   /** A question that was tapped or typed during a talk; `known` is an answer that is already written. */
   async function asks(q: string, known?: string) {
     const mine = visit;
+    spokeThisCall = true;
     you.textContent = `You: ${q}`; // no greeting any more
     while (mine === visit && !(ear && ready())) await wait(0.1);
     if (mine !== visit) return;
@@ -3911,12 +4051,14 @@ async function main() {
   people();
   let first_ = 'mara';
   try {
-    [mine_, owns, ownGround] = await Promise.race([
-      Promise.all([keep.people(), keep.voices(), keep.photo('ground')]),
+    let savedMemories: Memory[] = [];
+    [mine_, owns, ownGround, savedMemories] = await Promise.race([
+      Promise.all([keep.people(), keep.voices(), keep.photo('ground'), keep.memories()]),
       wait(3).then(() => {
         throw new Error('store');
       }),
     ]);
+    for (const m of savedMemories) memories_.set(m.id, m);
     const last = localStorage.getItem(LAST) ?? '';
     if (me_(last) || PEOPLE[last]) first_ = last;
     voices();

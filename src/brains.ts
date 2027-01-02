@@ -7,16 +7,20 @@ export type Turn = { q: string; a: string };
 export type Brain = (said: string, past: Turn[], stop: AbortSignal) => AsyncIterable<string> | Promise<string> | string;
 
 /** Who the avatar is. role: a personality in a few sentences, "You are Captain Brine, a grumpy pirate who secretly loves knitting." */
-/** language: the English name of the language it answers in, such as 'Hindi'; English if there is none. she: whether it is a woman; many languages say things differently then. */
-export type Who = { name?: string; role?: string; language?: string; she?: boolean };
+/** language: the English name of the language it answers in, such as 'Hindi'; English if there is none. she: whether it is a woman; many languages say things differently then. memories: facts remembered about the visitor across talks. */
+export type Who = { name?: string; role?: string; language?: string; she?: boolean; memories?: string[] };
 /** Say this to a brain and it says hello as whoever it is. */
 export const ARRIVED =
-  '(The visitor has just arrived. Greet them in one or two sentences, exactly as you would, with your name if you have one.)';
+  '(The visitor has just arrived. Greet them warmly in one or two spoken sentences, as who you are, using what you remember if you have talked before.)';
 /** The instructions for a language model that is to be somebody. */
-export const persona = ({ name, role, language, she }: Who = {}) =>
-  `You are ${name || 'a talking avatar'}. You are talking out loud with somebody. Answer in one or two short spoken sentences. No lists, no emoji, no markup, no stage directions.${
+export const persona = ({ name, role, language, she, memories }: Who = {}) =>
+  `You are ${name || 'a talking avatar'}. You are talking out loud with somebody. Answer naturally in two or three short spoken sentences. No lists, no emoji, no markup, no stage directions.${
     role
       ? `\nThis is who you are:\n"""\n${role.replace(/"{3,}/g, '"').slice(0, 600)}\n"""\nBe exactly that in every answer: its name, its way of talking, its moods, what it knows and cares about. Invent fitting details freely and never step out of it to be a polite assistant.`
+      : ''
+  }${
+    memories?.length
+      ? `\nThings you remember about this visitor from your talks (bring in naturally when relevant, never recite as a list): ${memories.slice(0, 25).join('; ')}.`
       : ''
   }
 Whoever you are: always be on the side of the person you talk to, who may be a child. Never insult, mock or scare them, even if your part is to be mean; then you are only funny about it. Nothing sexual, hateful or dangerous. You are an AI and say so when somebody seriously asks. If someone may be in danger, answer with care and tell them to call their local emergency number.${
@@ -31,7 +35,7 @@ export const server = (url: string, who: string | Who = {}): Brain =>
     const r = await fetch(url, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ name: 'Me', ...(typeof who === 'string' ? { name: who } : who), said, past: past.slice(-5) }),
+      body: JSON.stringify({ name: 'Me', ...(typeof who === 'string' ? { name: who } : who), said, past: past.slice(-8) }),
       signal: stop,
     });
     if (!r.ok) throw new Error(`brain ${r.status}`);
@@ -53,12 +57,13 @@ export const openAI = ({
   role,
   language,
   she,
-  rules = persona({ name, role, language, she }),
+  memories,
+  rules = persona({ name, role, language, she, memories }),
 }: { url: string; model: string; key?: string; rules?: string } & Who): Brain =>
   async function* (said, past, stop) {
     const messages = [
       { role: 'system', content: rules },
-      ...past.slice(-6).flatMap(t => [
+      ...past.slice(-10).flatMap(t => [
         { role: 'user', content: t.q },
         { role: 'assistant', content: t.a },
       ]),
@@ -67,7 +72,7 @@ export const openAI = ({
     const r = await fetch(`${url.replace(/\/$/, '')}/chat/completions`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', ...(key ? { authorization: `Bearer ${key}` } : {}) },
-      body: JSON.stringify({ model, messages, stream: true, max_tokens: 200 }),
+      body: JSON.stringify({ model, messages, stream: true, max_tokens: 260 }),
       signal: stop,
     });
     if (!r.ok) throw new Error(`brain ${r.status}`);
@@ -84,12 +89,16 @@ export const openAI = ({
     if (text.trim()) yield text.trim();
   };
 
-/** Thinks on the visitor's own device, with no server at all. The model (0.3 GB, or 1.3 GB with big) is downloaded once and kept in their
+/** Thinks on the visitor's own device, with no server at all. The model (0.3 GB to 1.6 GB) is downloaded once and kept in their
  *  browser; begin with a click that says so, and wait for `load` before the talk. Needs WebGPU: `ready()` tells whether it can run here.
- *  look: what the camera shows this moment, if the visitor switched one on; the picture stays on the device. The models are free for
- *  everybody under 10 million dollars of yearly revenue, see THIRD_PARTY.md. */
-export function onDevice({ big = false, look, ...who }: { big?: boolean; look?: () => Promise<ImageBitmap | undefined> } & Who = {}) {
-  const kind: Kind = big ? 'big' : 'small';
+ *  look: what the camera shows this moment, if the visitor switched one on; the picture stays on the device. */
+export function onDevice({
+  big = false,
+  kind: chosen,
+  look,
+  ...who
+}: { big?: boolean; kind?: Kind; look?: () => Promise<ImageBitmap | undefined> } & Who = {}) {
+  const kind: Kind = chosen ?? (big ? 'big' : 'small');
   const brain: Brain = async function* (said, past, stop) {
     const hello = said === ARRIVED,
       fixed = hello ? undefined : (care(said) ?? sum(said));
@@ -100,8 +109,8 @@ export function onDevice({ big = false, look, ...who }: { big?: boolean; look?: 
     for await (const line of say(
       {
         system: rules(who, !!picture),
-        past: past.slice(-4),
-        said: hello ? 'Say hello to me in one short sentence, as who you are.' : picture ? shown(said) : said,
+        past: past.slice(kind === 'small' ? -6 : -8),
+        said: hello ? 'Say hello to me warmly in one or two short sentences, as who you are.' : picture ? shown(said) : said,
         look: picture,
       },
       stop,
